@@ -20,3 +20,6 @@ RATE_LIMIT_WINDOW_SECONDS = "3600"
 MAX_INPUT_CHARS = "15000"
 DEFAULT_LANGUAGE = "en"
 DEFAULT_SUMMARY_LENGTH = "medium"
+
+# ADMIN_KEY must be set as a secret — never hardcode here:
+#   wrangler secret put ADMIN_KEY

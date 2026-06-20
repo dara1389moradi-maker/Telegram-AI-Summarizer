@@ -4,6 +4,7 @@ export interface Env {
   AI: Ai;
   BOT_TOKEN: string;
   WEBHOOK_SECRET: string;
+  ADMIN_KEY: string;
   RATE_LIMIT_MAX?: string;
   RATE_LIMIT_WINDOW_SECONDS?: string;
   MAX_INPUT_CHARS?: string;

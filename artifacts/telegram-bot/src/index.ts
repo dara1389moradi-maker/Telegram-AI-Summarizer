@@ -1,5 +1,14 @@
 import type { Env, TelegramUpdate, TelegramMessage, LogContext } from "./types.ts";
-import { createRequestId, log, extractUrls, isValidUrl, extractReadableContent, truncateContent, detectLanguage } from "./utils.ts";
+import {
+  createRequestId,
+  log,
+  extractUrls,
+  isValidUrl,
+  extractReadableContent,
+  truncateContent,
+  detectLanguage,
+  escapeMd,
+} from "./utils.ts";
 import { getUserSettings, checkRateLimit, incrementUsage, saveHistory } from "./storage.ts";
 import { summarizeContent } from "./ai.ts";
 import { sendMessage, sendTypingAction, fetchUrl, formatSummary } from "./telegram.ts";
@@ -12,7 +21,15 @@ import {
   handleSettings,
   handleLengthChange,
 } from "./commands.ts";
-import { escapeMd } from "./utils.ts";
+import { handleAdmin } from "./admin.ts";
+import {
+  trackRequest,
+  trackUrlFetch,
+  trackCommand,
+  trackRateLimitEvent,
+  trackSummary,
+  upsertTrackedUser,
+} from "./analytics.ts";
 
 // ── Main Worker Export ────────────────────────────────────────────────────────
 export default {
@@ -45,6 +62,11 @@ async function handleRequest(request: Request, env: Env, ctx: LogContext): Promi
     });
   }
 
+  // Admin dashboard (GET /admin or GET /admin/api)
+  if (request.method === "GET" && (url.pathname === "/admin" || url.pathname === "/admin/api")) {
+    return handleAdmin(request, env, ctx);
+  }
+
   // Webhook endpoint
   if (request.method === "POST" && url.pathname === "/webhook") {
     return handleWebhook(request, env, ctx);
@@ -55,7 +77,6 @@ async function handleRequest(request: Request, env: Env, ctx: LogContext): Promi
 
 // ── Webhook Security Validation ───────────────────────────────────────────────
 async function handleWebhook(request: Request, env: Env, ctx: LogContext): Promise<Response> {
-  // Validate secret token header set during webhook registration
   const secretHeader = request.headers.get("X-Telegram-Bot-Api-Secret-Token");
   if (!env.WEBHOOK_SECRET || secretHeader !== env.WEBHOOK_SECRET) {
     log(ctx, "WARN", "Unauthorized webhook request — invalid secret");
@@ -70,17 +91,11 @@ async function handleWebhook(request: Request, env: Env, ctx: LogContext): Promi
     return new Response("Bad Request", { status: 400 });
   }
 
-  // Respond 200 immediately — Telegram expects a fast ack
-  // Process the update asynchronously (best effort within Worker limits)
-  const processingPromise = processUpdate(update, env, ctx).catch((err) => {
+  await processUpdate(update, env, ctx).catch((err) => {
     log(ctx, "ERROR", "Error processing update", {
       error: err instanceof Error ? err.message : String(err),
     });
   });
-
-  // In Cloudflare Workers, we use waitUntil via ExecutionContext.
-  // Since we don't have the context here, we await inline (still fast enough).
-  await processingPromise;
 
   return new Response("OK", { status: 200 });
 }
@@ -93,22 +108,23 @@ async function processUpdate(update: TelegramUpdate, env: Env, ctx: LogContext):
   ctx.userId = msg.from.id;
   log(ctx, "INFO", "Processing update", { updateId: update.update_id });
 
+  // Track every inbound request
+  await trackRequest(env);
+
   const text = (msg.text ?? msg.caption ?? "").trim();
 
-  // Route commands first
   if (text.startsWith("/")) {
+    await trackCommand(env);
     await routeCommand(text, msg, env, ctx);
     return;
   }
 
-  // Handle summary length shortcuts
   const lowerText = text.toLowerCase();
   if (lowerText === "short" || lowerText === "medium" || lowerText === "detailed") {
     await handleLengthChange(env, ctx, msg, lowerText as "short" | "medium" | "detailed");
     return;
   }
 
-  // Anything else → summarize
   if (text.length > 0) {
     await handleSummarize(text, msg, env, ctx);
     return;
@@ -118,7 +134,6 @@ async function processUpdate(update: TelegramUpdate, env: Env, ctx: LogContext):
 // ── Command Router ────────────────────────────────────────────────────────────
 async function routeCommand(text: string, msg: TelegramMessage, env: Env, ctx: LogContext): Promise<void> {
   const [rawCmd] = text.split(" ");
-  // Strip bot username suffix (e.g. /start@MyBot)
   const cmd = rawCmd.split("@")[0].toLowerCase();
 
   log(ctx, "INFO", "Routing command", { cmd });
@@ -156,13 +171,17 @@ async function handleSummarize(
   const userId = msg.from!.id;
   const chatId = msg.chat.id;
 
-  // Rate limit check
   const maxRequests = parseInt(env.RATE_LIMIT_MAX ?? "20", 10);
   const windowSeconds = parseInt(env.RATE_LIMIT_WINDOW_SECONDS ?? "3600", 10);
   const rateResult = await checkRateLimit(env, userId, maxRequests, windowSeconds);
 
   if (!rateResult.allowed) {
     const resetMin = Math.ceil(rateResult.resetInSeconds / 60);
+    const userName = [msg.from!.first_name, msg.from!.last_name].filter(Boolean).join(" ");
+
+    // Track rate limit event
+    await trackRateLimitEvent(env, userId, userName, rateResult.resetInSeconds);
+
     await sendMessage(
       env,
       ctx,
@@ -178,19 +197,15 @@ async function handleSummarize(
     return;
   }
 
-  // Load user settings
   const settings = await getUserSettings(env, userId);
   const maxInputChars = parseInt(env.MAX_INPUT_CHARS ?? "15000", 10);
 
-  // Show typing indicator
   await sendTypingAction(env, chatId);
 
-  // Determine content to summarize
   let contentToSummarize = text;
   let sourceHint: string | undefined;
   let isUrl = false;
 
-  // Check for URLs in the message
   const urls = extractUrls(text);
   const firstUrl = urls.find(isValidUrl);
 
@@ -198,13 +213,9 @@ async function handleSummarize(
     isUrl = true;
     sourceHint = firstUrl;
     log(ctx, "INFO", "Fetching URL for summarization", { url: firstUrl });
+    await trackUrlFetch(env);
 
-    await sendMessage(
-      env,
-      ctx,
-      chatId,
-      `🔗 Fetching article\\.\\.\\. Please wait\\.`
-    );
+    await sendMessage(env, ctx, chatId, `🔗 Fetching article\\.\\.\\. Please wait\\.`);
 
     const html = await fetchUrl(ctx, firstUrl);
     if (!html) {
@@ -247,18 +258,15 @@ async function handleSummarize(
     contentToSummarize = extracted;
   }
 
-  // Check if forwarded message — use as-is
   if (msg.forward_from || msg.forward_from_chat) {
     sourceHint = msg.forward_from_chat?.title ?? msg.forward_from?.first_name ?? "Forwarded";
   }
 
-  // Enforce input size limit
   if (contentToSummarize.length > maxInputChars) {
     contentToSummarize = truncateContent(contentToSummarize, maxInputChars);
     log(ctx, "WARN", "Input truncated to max chars", { maxInputChars });
   }
 
-  // Minimum content check
   if (contentToSummarize.trim().length < 30) {
     await sendMessage(
       env,
@@ -270,7 +278,6 @@ async function handleSummarize(
     return;
   }
 
-  // Auto-detect language if set to auto (defaults to user preference)
   const detectedLang = detectLanguage(contentToSummarize);
   const summaryLang = settings.language ?? detectedLang;
 
@@ -281,7 +288,6 @@ async function handleSummarize(
     isUrl,
   });
 
-  // Show generating indicator
   await sendMessage(env, ctx, chatId, `✨ Generating your summary\\.\\.\\. ⏳`);
 
   let summaryResult;
@@ -300,23 +306,43 @@ async function handleSummarize(
         "",
         "Something went wrong while generating your summary\\.",
         "Please try again in a moment\\.",
-        "",
-        "If the problem persists, the AI service may be temporarily unavailable\\.",
       ].join("\n"),
       msg.message_id
     );
     return;
   }
 
-  // Format and send the summary
   const formattedSummary = formatSummary(summaryResult, sourceHint, summaryLang);
-
   await sendMessage(env, ctx, chatId, formattedSummary, msg.message_id);
 
-  // Track usage
+  // Track usage + analytics
   await incrementUsage(env, userId);
 
-  // Optionally store history
+  const userName = [msg.from!.first_name, msg.from!.last_name].filter(Boolean).join(" ");
+
+  // Record summary in analytics log
+  await trackSummary(env, {
+    ts: Math.floor(Date.now() / 1000),
+    userId,
+    userName,
+    inputSnippet: text.slice(0, 120),
+    overview: summaryResult.overview,
+    language: summaryLang,
+    summaryLength: settings.summaryLength,
+    isUrl,
+    readingTimeMin: summaryResult.readingTimeMin,
+  });
+
+  // Upsert user profile in analytics
+  await upsertTrackedUser(env, {
+    id: userId,
+    name: userName,
+    username: msg.from!.username,
+    usageCount: (settings.usageCount || 0) + 1,
+    lastUsage: Math.floor(Date.now() / 1000),
+    language: summaryLang,
+  });
+
   if (settings.storeHistory) {
     await saveHistory(env, userId, {
       ts: Math.floor(Date.now() / 1000),
@@ -326,7 +352,5 @@ async function handleSummarize(
     });
   }
 
-  log(ctx, "INFO", "Summary sent successfully", {
-    elapsed: Date.now() - ctx.startTime,
-  });
+  log(ctx, "INFO", "Summary sent successfully", { elapsed: Date.now() - ctx.startTime });
 }
