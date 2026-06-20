@@ -35,9 +35,10 @@ minimumReleaseAgeExclude:
   - stripe-replit-sync
 
 packages:
-  - artifacts/*
-  - lib/*
-  - lib/integrations/*
+  - 'artifacts/*'
+  - '!artifacts/telegram-bot'
+  - 'lib/*'
+  - 'lib/integrations/*'
   - scripts
 
 catalog:

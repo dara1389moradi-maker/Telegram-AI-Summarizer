@@ -1,5 +1,5 @@
 {
-  "name": "@workspace/telegram-bot",
+  "name": "telegram-ai-summarizer-bot",
   "version": "1.0.0",
   "private": true,
   "description": "Telegram AI Summarizer Bot on Cloudflare Workers",
