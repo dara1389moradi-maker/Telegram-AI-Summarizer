@@ -1,36 +1,45 @@
-# [Project name]
+# Telegram AI Summarizer Bot
 
-_Replace the heading above with the project's name, and this line with one sentence describing what this app does for users._
+A production-ready Telegram bot that summarizes text, articles, and URLs using Cloudflare AI. Runs entirely on Cloudflare Workers with no external backend.
 
 ## Run & Operate
 
-- `pnpm --filter @workspace/api-server run dev` — run the API server (port 5000)
-- `pnpm run typecheck` — full typecheck across all packages
-- `pnpm run build` — typecheck + build all packages
-- `pnpm --filter @workspace/api-spec run codegen` — regenerate API hooks and Zod schemas from the OpenAPI spec
-- `pnpm --filter @workspace/db run push` — push DB schema changes (dev only)
-- Required env: `DATABASE_URL` — Postgres connection string
+- `cd artifacts/telegram-bot && pnpm run typecheck` — typecheck the Workers project
+- `cd artifacts/telegram-bot && wrangler dev` — run locally with Wrangler
+- `cd artifacts/telegram-bot && wrangler deploy` — deploy to Cloudflare Workers
+- See `artifacts/telegram-bot/SETUP.md` for full deployment instructions
 
 ## Stack
 
-- pnpm workspaces, Node.js 24, TypeScript 5.9
-- API: Express 5
-- DB: PostgreSQL + Drizzle ORM
-- Validation: Zod (`zod/v4`), `drizzle-zod`
-- API codegen: Orval (from OpenAPI spec)
-- Build: esbuild (CJS bundle)
+- **Runtime:** Cloudflare Workers (Wrangler, ES modules)
+- **AI:** Cloudflare Workers AI — `@cf/meta/llama-3.1-8b-instruct`
+- **Storage:** Cloudflare KV (user settings, rate limits, history)
+- **Telegram:** Webhook mode (no polling), MarkdownV2 output
+- **Language:** TypeScript 5.x, strict mode
 
 ## Where things live
 
-_Populate as you build — short repo map plus pointers to the source-of-truth file for DB schema, API contracts, theme files, etc._
+- `artifacts/telegram-bot/src/index.ts` — main Worker entry point, webhook routing
+- `artifacts/telegram-bot/src/telegram.ts` — Telegram API client, URL fetcher, summary formatter
+- `artifacts/telegram-bot/src/ai.ts` — Cloudflare AI summarization module
+- `artifacts/telegram-bot/src/commands.ts` — `/start`, `/help`, `/summary`, `/language`, `/store`, `/settings`
+- `artifacts/telegram-bot/src/storage.ts` — KV abstraction (settings, rate limiting, history)
+- `artifacts/telegram-bot/src/utils.ts` — MarkdownV2 escaping, URL extraction, logging, language detection
+- `artifacts/telegram-bot/src/types.ts` — all TypeScript interfaces
+- `artifacts/telegram-bot/wrangler.toml` — Cloudflare Workers config
+- `artifacts/telegram-bot/SETUP.md` — full deployment guide
 
 ## Architecture decisions
 
-_Populate as you build — non-obvious choices a reader couldn't infer from the code (3-5 bullets)._
+- **Webhook-only mode:** No polling loop — zero idle cost, instant cold starts
+- **Structured AI output:** Strict JSON schema enforced via system prompt, with a safe fallback parser
+- **KV-backed rate limiting:** Per-user sliding window tracked in Cloudflare KV, resets automatically
+- **MarkdownV2 safe formatting:** All dynamic text runs through `escapeMd()` before sending to Telegram
+- **Language auto-detection:** Unicode range heuristic detects Persian/Arabic script for auto-routing
 
 ## Product
 
-_Describe the high-level user-facing capabilities of this app once they exist._
+The bot accepts any text, forwarded message, or URL and returns a structured summary with: one-sentence overview, key bullet points, important facts, TL;DR, keywords, hashtags, reading time, and a final takeaway. Users can configure language (English/Persian), summary length (short/medium/detailed), and history storage via commands.
 
 ## User preferences
 
@@ -38,8 +47,12 @@ _Populate as you build — explicit user instructions worth remembering across s
 
 ## Gotchas
 
-_Populate as you build — sharp edges, "always run X before Y" rules._
+- `wrangler.toml` KV namespace IDs must be filled in after `wrangler kv namespace create BOT_KV`
+- Secrets (`BOT_TOKEN`, `WEBHOOK_SECRET`) must be set via `wrangler secret put` — never in `wrangler.toml`
+- Telegram webhook must be registered with matching `secret_token` after each deploy URL change
+- `allowImportingTsExtensions: true` required in tsconfig for `.ts` import paths (Workers convention)
 
 ## Pointers
 
-- See the `pnpm-workspace` skill for workspace structure, TypeScript setup, and package details
+- See `artifacts/telegram-bot/SETUP.md` for complete BotFather + Cloudflare deployment walkthrough
+- See `artifacts/telegram-bot/.env.example` for environment variable reference

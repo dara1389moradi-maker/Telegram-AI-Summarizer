@@ -1,0 +1,22 @@
+name = "telegram-ai-summarizer-bot"
+main = "src/index.ts"
+compatibility_date = "2024-10-22"
+compatibility_flags = ["nodejs_compat"]
+
+[observability]
+enabled = true
+
+[[kv_namespaces]]
+binding = "BOT_KV"
+id = "YOUR_KV_NAMESPACE_ID"
+preview_id = "YOUR_KV_PREVIEW_NAMESPACE_ID"
+
+[ai]
+binding = "AI"
+
+[vars]
+RATE_LIMIT_MAX = "20"
+RATE_LIMIT_WINDOW_SECONDS = "3600"
+MAX_INPUT_CHARS = "15000"
+DEFAULT_LANGUAGE = "en"
+DEFAULT_SUMMARY_LENGTH = "medium"
